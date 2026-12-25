@@ -1,7 +1,7 @@
 app = "bleschunov-accounting"
 primary_region = "fra"
 kill_signal = "SIGTERM"
-kill_timeout = 300 # даём закончить начатый лист, см. FINISH в laundry_bot/__main__.py
+kill_timeout = 300 # даём закончить начатый лист, см. finishSeconds в LaundryBot/Serve.lean
 
 [deploy]
   strategy = "immediate"

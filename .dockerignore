@@ -1,5 +1,6 @@
 .git
 .github
+.lake
 .venv
 **/__pycache__
 .pytest_cache
@@ -7,4 +8,3 @@
 .env
 tests
 scripts
-laundry_bot/workdir/jobs

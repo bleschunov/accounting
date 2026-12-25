@@ -1,0 +1,14 @@
+name = "accounting"
+defaultTargets = ["laundry-bot", "LaundryBot"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "LaundryBot"
+globs = ["LaundryBot.+"]
+
+[[lean_exe]]
+name = "laundry-bot"
+root = "Main"

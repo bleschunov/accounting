@@ -1,65 +1,87 @@
+"""Инструменты сессии (через настоящий клиент MCP) и хук."""
+
+import base64
 import json
 import os
 import subprocess
-import sys
 from io import BytesIO
+from pathlib import Path
 
 import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from pictures import picture
 from PIL import Image
 
-from laundry_bot import tools
-from laundry_bot.bot import MESSAGE_LIMIT, split
-from laundry_bot.photos import save_page
+BOT = Path(__file__).parent.parent / ".lake/build/bin/laundry-bot"
 
 
-def picture(size=(300, 200), fmt="JPEG", **options) -> bytes:
-    out = BytesIO()
-    Image.new("RGB", size, "white").save(out, fmt, **options)
-    return out.getvalue()
+async def call(tool: str, pages: Path, **arguments):
+    server = StdioServerParameters(command=str(BOT), args=["tools"],
+                                   env={"PAGES_DIR": str(pages), "PATH": os.environ["PATH"]})
+    async with stdio_client(server) as streams, ClientSession(*streams) as session:
+        await session.initialize()
+        assert {tool.name for tool in (await session.list_tools()).tools} == {"look", "calculate"}
+        return await session.call_tool(tool, arguments)
 
 
-def test_photo_is_turned_upright(tmp_path):
-    exif = Image.Exif()
-    exif[0x0112] = 6
-    save_page(picture(exif=exif), tmp_path / "page-01.jpg")
-    assert Image.open(tmp_path / "page-01.jpg").size == (200, 300)
+@pytest.mark.parametrize(("box", "size"), [
+    ({}, (1176, 1568)), ({"top": 10, "bottom": 20}, (1568, 209)),
+    ({"left": 99.5, "bottom": 0.5}, (45, 60))])
+async def test_look_crops_and_enlarges(tmp_path, box, size):
+    (tmp_path / "page-01.jpg").write_bytes(picture((3000, 4000)))
+    result = await call("look", tmp_path, page=1, **box)
+    assert not result.isError
+    assert Image.open(BytesIO(base64.b64decode(result.content[0].data))).size == size
 
 
-def test_heic_from_iphone(tmp_path):
-    save_page(picture(fmt="HEIF"), tmp_path / "page-01.jpg")
-    assert Image.open(tmp_path / "page-01.jpg").format == "JPEG"
+async def test_look_shows_the_asked_part(tmp_path):
+    page = Image.new("RGB", (400, 400), "white")
+    page.paste("red", (200, 100, 400, 200))
+    page.save(tmp_path / "page-01.jpg", quality=95)
+    result = await call("look", tmp_path, page=1, left=50, top=25, right=100, bottom=50)
+    part = Image.open(BytesIO(base64.b64decode(result.content[0].data)))
+    for x, y in [(20, 20), (part.width - 20, part.height - 20)]:
+        red, green, blue = part.getpixel((x, y))
+        assert red > 200
+        assert max(green, blue) < 60
 
 
-def test_look_crops_and_enlarges(tmp_path, monkeypatch):
-    monkeypatch.setenv("PAGES_DIR", str(tmp_path))
-    save_page(picture((3000, 4000)), tmp_path / "page-01.jpg")
-    assert Image.open(BytesIO(tools.look(1).data)).size == (1176, 1568)
-    assert Image.open(BytesIO(tools.look(1, 0, 10, 100, 20).data)).size == (1568, 209)
-    with pytest.raises(ValueError, match="Страницы 2 нет"):
-        tools.look(2)
-    with pytest.raises(ValueError, match="Границы"):
-        tools.look(1, 50, 0, 40, 100)
+@pytest.mark.parametrize(("arguments", "error"), [
+    ({"page": 2}, "Страницы 2 нет"), ({"page": 0}, "Страницы 0 нет"),
+    ({"page": 1, "left": 50, "right": 40}, "Границы"), ({"page": 1, "right": 101}, "Границы")])
+async def test_look_refuses_nonsense(tmp_path, arguments, error):
+    (tmp_path / "page-01.jpg").write_bytes(picture())
+    result = await call("look", tmp_path, **arguments)
+    assert result.isError
+    assert error in result.content[0].text
 
 
-@pytest.mark.parametrize(("text", "answer"), [
-    ("95*40 + 298*50", "18700"), ("(1200-300)/45", "20"), ("0.1+0.2", "0.3"), ("1/0", "деление на ноль"),
-    ("9**9", "не понял"), ("__import__('os')", "не понял"), ("12 кг", "не понял")])
-def test_calculate(text, answer):
-    assert answer in tools.calculate([text])[0]
+async def test_calculate(tmp_path):
+    cases = {
+        "95*40 + 298*50": "18700", "(1200-300)/45": "20", "0.1+0.2": "0.3", "100/3": "33.3333",
+        "-2*3": "-6", "10-3-2": "5", "2+2*2": "6", "8/4/2": "1", "-(1+2)*-3": "9", "1/3*3": "1",
+        "123456789.12*1": "123456789.12", "0-0.5": "-0.5", ".5+1.": "1.5", "2.0500": "2.05",
+        "1/0": "деление на ноль", "9**9": "не понял", "__import__('os')": "не понял", "12 кг": "не понял",
+        "": "не понял", "1.2.3": "не понял", "(1": "не понял", "2 3": "не понял",
+        "(" * 200 + "1" + ")" * 200: "1", "+".join(["1"] * 500): "500"}
+    result = await call("calculate", tmp_path, expressions=list(cases))
+    answers = [item.text.removeprefix(f"{text} = ") for text, item in zip(cases, result.content, strict=True)]
+    assert [answer.split(" пример")[0] for answer in answers] == list(cases.values())
 
 
 @pytest.mark.parametrize(("body", "code"), [
     ({"tool_input": {"spreadsheetId": "ours"}}, 0), ({"tool_input": {"spreadsheetId": "other"}}, 2),
-    ({"tool_input": {}}, 2), ("мусор", 2)])
+    ({"tool_input": {}}, 2), ({}, 2), ("мусор", 2)])
 def test_guard_lets_only_our_table(body, code):
-    done = subprocess.run([sys.executable, "-m", "laundry_bot.guard"], input=json.dumps(body), text=True,
+    done = subprocess.run([BOT, "guard"], input=json.dumps(body), text=True,
                           env={**os.environ, "SPREADSHEET_ID": "ours"}, capture_output=True, check=False)
     assert done.returncode == code
 
 
-def test_long_report_is_split_by_lines():
-    text = "\n".join(["строка"] * 2000)
-    parts = split(text)
-    assert all(len(part) <= MESSAGE_LIMIT for part in parts)
-    assert "\n".join(parts) == text
-    assert split("а" * 5000) == ["а" * 4096, "а" * 904]
+def test_guard_refuses_broken_input_and_missing_setting():
+    env = {name: value for name, value in os.environ.items() if name != "SPREADSHEET_ID"}
+    call = json.dumps({"tool_input": {"spreadsheetId": ""}}).encode()
+    assert subprocess.run([BOT, "guard"], input=call, env=env, check=False).returncode == 2
+    assert subprocess.run([BOT, "guard"], input=b"\xff\xfe{", env={**env, "SPREADSHEET_ID": "ours"},
+                          check=False).returncode == 2

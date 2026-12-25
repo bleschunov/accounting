@@ -2,7 +2,7 @@ name: Проверка и деплой
 
 on:
   push:
-    branches: [main]
+    branches: [main, lean]
   pull_request:
   workflow_dispatch:
 
@@ -15,12 +15,38 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
+      - name: Поставить Lean, vips и кодек HEIC
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvips-tools libheif-plugin-libde265
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/v4.1.2/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Собрать бота и проверить доказательства
+        run: lake build
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run pytest -q
 
+  # Тот же образ, что уйдёт на Fly: проверяем, что в нём есть всё нужное
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: docker build -t bot .
+      - name: Проверить бота, хук и HEIC внутри образа
+        run: |
+          mkdir pages
+          uv run --frozen python -c "import sys; sys.path.insert(0, 'tests'); from pictures import picture; open('pages/photo', 'wb').write(picture(fmt='HEIF'))"
+          docker run --rm -v "$PWD/pages:/pages" bot vips autorot '/pages/photo[fail_on=truncated]' '/pages/page-01.jpg[Q=92,background=255,keep=none]'
+          echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"look","arguments":{"page":1}}}' \
+            | docker run --rm -i -v "$PWD/pages:/pages" -e PAGES_DIR=/pages bot laundry-bot tools | grep -q '"isError":false'
+          echo '{"tool_input":{"spreadsheetId":"ours"}}' | docker run --rm -i -e SPREADSHEET_ID=ours bot laundry-bot guard
+          ! echo '{"tool_input":{"spreadsheetId":"other"}}' | docker run --rm -i -e SPREADSHEET_ID=ours bot laundry-bot guard
+          docker run --rm bot claude --version
+
   deploy:
-    needs: check
+    needs: [check, image]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     concurrency: deploy

@@ -1,4 +1,4 @@
-"""Полный путь: Telegram шлёт запросы боту, вместо Telegram и Claude — заглушки."""
+"""Полный путь: Telegram шлёт запросы собранному боту, вместо Telegram и Claude — заглушки."""
 
 import asyncio
 import base64
@@ -9,22 +9,26 @@ import signal
 import socket
 import stat
 import sys
-from io import BytesIO
 from pathlib import Path
 
 import aiohttp
 import pytest
 from aiohttp import web
+from pictures import picture
 from PIL import Image
+
+ROOT = Path(__file__).parent.parent
+BOT = ROOT / ".lake/build/bin/laundry-bot"
 
 TOKEN = "42:TEST"
 SECRET = hashlib.sha256(f"webhook:{TOKEN}".encode()).hexdigest()
 CLAUDE = '''#!{python}
-import json, os, sys, time
+import json, os, shutil, sys, time
 from pathlib import Path
 if sys.argv[1] == "plugin":
     sys.exit()
 log = Path(os.environ["HOME"], "runs.jsonl")
+shutil.copytree(os.environ["PAGES_DIR"], Path(os.environ["HOME"], "pages"), dirs_exist_ok=True)
 pages = sorted(p.name for p in Path(os.environ["PAGES_DIR"]).iterdir())
 with log.open("a") as f:
     f.write(json.dumps({{"pages": pages, "prompt": sys.argv[2], "env": sorted(os.environ), "start": time.time()}}) + "\\n")
@@ -36,7 +40,9 @@ print(json.dumps({{"type": "system", "subtype": "init",
 time.sleep(1)
 with log.open("a") as f:
     f.write(json.dumps({{"end": time.time()}}) + "\\n")
-print(json.dumps({{"type": "result", "is_error": mode == "limit", "result": "Лимит исчерпан" if mode == "limit" else "Внесено 12 записей"}}))
+report = Path(os.environ["HOME"], "report")
+text = report.read_text() if report.exists() else "Лимит исчерпан" if mode == "limit" else "Внесено 12 записей"
+print(json.dumps({{"type": "result", "is_error": mode == "limit", "result": text}}))
 '''
 
 
@@ -49,13 +55,12 @@ def free_port() -> int:
 class Stand:
     def __init__(self, home: Path):
         self.home, self.sent, self.webhook, self.update_id = home, [], None, 0
+        self.files = {"ok": picture((60, 80)), "broken": b"broken", "cut": picture((600, 800))[:100_000]}
         self.port = free_port()
 
     async def telegram(self, request: web.Request) -> web.Response:
         if request.path.startswith("/file/"):
-            out = BytesIO()
-            Image.new("RGB", (60, 80), "white").save(out, "JPEG")
-            return web.Response(body=b"broken" if "broken" in request.path else out.getvalue())
+            return web.Response(body=self.files.get(request.path.rsplit("/", 1)[1], self.files["ok"]))
         if request.path == "/google":
             return web.json_response({}, status=400 if (self.home / "bad_login").exists() else 200)
         data, method = dict(await request.post()), request.path.rsplit("/", 1)[1]
@@ -82,12 +87,12 @@ class Stand:
         claude.chmod(claude.stat().st_mode | stat.S_IEXEC)
         login = base64.b64encode(json.dumps({"refresh_token": "r"}).encode()).decode()
         self.bot = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "laundry_bot", env={
+            BOT, env={
                 **os.environ, "HOME": str(self.home), "PATH": f"{claude.parent}:{os.environ['PATH']}",
                 "TELEGRAM_TOKEN": TOKEN, "TELEGRAM_API": f"http://127.0.0.1:{api}", "PORT": str(self.port),
                 "PUBLIC_HOST": "bot.test", "GOOGLE_LOGIN": login, "SPREADSHEET_ID": "sheet",
                 "CLAUDE_CODE_OAUTH_TOKEN": "claude", "GOOGLE_TOKEN_URL": f"http://127.0.0.1:{api}/google",
-                "NO_PROXY": "127.0.0.1", **env})
+                "NO_PROXY": "127.0.0.1", "LAUNDRY_WORKDIR": str(ROOT / "workdir"), **env})
         await self.until(lambda: self.webhook)
 
     async def message(self, secret=SECRET, **fields) -> int:
@@ -166,9 +171,10 @@ async def test_failure_reaches_the_chat(stand, mode, answer):
     assert stand.sent[1].startswith(answer)
 
 
-async def test_broken_photo_stops_the_batch(stand):
+@pytest.mark.parametrize("name", ["broken", "cut"])
+async def test_broken_photo_stops_the_batch(stand, name):
     await stand.start()
-    await stand.photo("broken")
+    await stand.photo(name)
     await stand.until(lambda: len(stand.sent) == 2)
     assert "не открылось" in stand.sent[1]
     assert not stand.runs()
@@ -198,3 +204,54 @@ async def test_expired_google_login_does_not_start_claude(stand):
     await stand.until(lambda: len(stand.sent) == 2)
     assert "Google не принял вход" in stand.sent[1]
     assert not stand.runs()
+
+
+async def test_repeated_update_is_ignored(stand):
+    await stand.start()
+    await stand.photo()
+    stand.update_id -= 1
+    await stand.photo()
+    await stand.until(lambda: "Внесено 12 записей" in stand.sent)
+    assert stand.runs()[0]["pages"] == ["page-01.jpg"]
+
+
+async def test_pages_keep_the_order_and_stand_upright(stand):
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    stand.files["turned"] = picture((300, 200), exif=exif)
+    stand.files["heic"] = picture((320, 200), "HEIF")
+    stand.files["png"] = picture((340, 200), "PNG")
+    await stand.start()
+    for name in ("turned", "heic", "png"):
+        await stand.message(document={"file_id": name, "file_unique_id": "u", "mime_type": "image/x"})
+    await stand.until(lambda: "Внесено 12 записей" in stand.sent)
+    pages = [Image.open(page) for page in sorted((stand.home / "pages").iterdir())]
+    assert [page.size for page in pages] == [(200, 300), (320, 200), (340, 200)]
+    assert {page.format for page in pages} == {"JPEG"}
+
+
+async def test_long_report_arrives_whole(stand):
+    report = "Строка «отчёта» с \\ и \"кавычками\" 🧺\n\n\n" * 300 + "конец"
+    (stand.home / "report").write_text(report)
+    await stand.start()
+    await stand.photo()
+    await stand.until(lambda: stand.sent and stand.sent[-1].endswith("конец"))
+    assert "".join(stand.sent[1:]) == report
+    assert all(len(part.encode("utf-16-le")) // 2 <= 4096 for part in stand.sent)
+    assert len(stand.sent) > 2
+
+
+async def test_big_file_is_refused(stand):
+    await stand.start()
+    await stand.message(document={"file_id": "ok", "mime_type": "image/jpeg", "file_size": 21 * 1024 * 1024})
+    await stand.until(lambda: stand.sent)
+    assert "больше 20 МБ" in stand.sent[0]
+
+
+async def test_group_chatter_is_ignored(stand):
+    await stand.start()
+    await stand.message(text="привет", chat={"id": -5, "type": "group"})
+    await stand.message(text="привет")
+    await stand.until(lambda: stand.sent)
+    await asyncio.sleep(1)
+    assert len(stand.sent) == 1
