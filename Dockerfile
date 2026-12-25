@@ -9,7 +9,7 @@ RUN lean --version
 COPY Main.lean ./
 COPY LaundryBot LaundryBot
 # Вместе со сборкой проверяются и все доказательства
-RUN lake build && strip .lake/build/bin/laundry-bot
+RUN lake build
 
 # Python нужен не боту, а входу в Google: auth.py из плагина mcp-google-sheets
 FROM python:3.13-slim-trixie
