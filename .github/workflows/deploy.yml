@@ -41,8 +41,12 @@ jobs:
           docker run --rm -v "$PWD/pages:/pages" bot vips autorot '/pages/photo[fail_on=truncated]' '/pages/page-01.jpg[Q=92,background=255,keep=none]'
           echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"look","arguments":{"page":1}}}' \
             | docker run --rm -i -v "$PWD/pages:/pages" -e PAGES_DIR=/pages bot laundry-bot tools | grep -q '"isError":false'
-          echo '{"tool_input":{"spreadsheetId":"ours"}}' | docker run --rm -i -e SPREADSHEET_ID=ours bot laundry-bot guard
-          ! echo '{"tool_input":{"spreadsheetId":"other"}}' | docker run --rm -i -e SPREADSHEET_ID=ours bot laundry-bot guard
+          guard() {
+            echo "{\"tool_name\":\"mcp__plugin_mcp-google-sheets_google-sheets__get_values\",\"tool_input\":{\"spreadsheetId\":\"$1\"}}" \
+              | docker run --rm -i -e SPREADSHEET_ID=ours bot laundry-bot guard
+          }
+          guard ours
+          if guard other; then echo "Хук пропустил чужую таблицу"; exit 1; fi
           docker run --rm bot claude --version
 
   deploy:
