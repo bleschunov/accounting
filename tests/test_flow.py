@@ -55,6 +55,7 @@ def free_port() -> int:
 class Stand:
     def __init__(self, home: Path):
         self.home, self.sent, self.webhook, self.update_id = home, [], None, 0
+        self.slow, self.chats = 0, []
         self.files = {"ok": picture((60, 80)), "broken": b"broken", "cut": picture((600, 800))[:100_000]}
         self.port = free_port()
 
@@ -62,7 +63,9 @@ class Stand:
         if request.path.startswith("/file/"):
             return web.Response(body=self.files.get(request.path.rsplit("/", 1)[1], self.files["ok"]))
         if request.path == "/google":
-            return web.json_response({}, status=400 if (self.home / "bad_login").exists() else 200)
+            if (self.home / "bad_login").exists():
+                return web.json_response({"error": "invalid_grant"}, status=400)
+            return web.json_response({"access_token": "short-lived"})
         data, method = dict(await request.post()), request.path.rsplit("/", 1)[1]
         result: object = True
         if method == "setWebhook":
@@ -70,7 +73,9 @@ class Stand:
         elif method == "getFile":
             result = {"file_id": data["file_id"], "file_unique_id": "u", "file_path": data["file_id"]}
         elif method == "sendMessage":
+            await asyncio.sleep(self.slow)
             self.sent.append(data["text"])
+            self.chats.append(data["chat_id"])
             result = {"message_id": 1, "date": 0, "chat": {"id": 7, "type": "private"}, "text": data["text"]}
         return web.json_response({"ok": True, "result": result})
 
@@ -255,3 +260,30 @@ async def test_group_chatter_is_ignored(stand):
     await stand.until(lambda: stand.sent)
     await asyncio.sleep(1)
     assert len(stand.sent) == 1
+
+
+async def test_each_chat_gets_its_own_answer(stand):
+    await stand.start()
+    await stand.photo()
+    await stand.photo(chat={"id": 8, "type": "private"})
+    await stand.until(lambda: sum(text == "Внесено 12 записей" for text in stand.sent) == 2, 20)
+    assert [run["pages"] for run in stand.runs() if "pages" in run] == [["page-01.jpg"]] * 2
+    assert sorted(stand.chats) == ["7", "7", "8", "8"]
+
+
+async def test_empty_report_is_not_silence(stand):
+    (stand.home / "report").write_text(" \n ")
+    await stand.start()
+    await stand.photo()
+    await stand.until(lambda: len(stand.sent) == 2)
+    assert "отчёт пустой" in stand.sent[1]
+
+
+async def test_slow_answer_is_sent_before_exit(stand):
+    stand.slow = 3
+    await stand.start()
+    await stand.photo()
+    await stand.until(lambda: stand.runs() and "end" in stand.runs()[-1])
+    stand.bot.send_signal(signal.SIGTERM)
+    assert await asyncio.wait_for(stand.bot.wait(), 20) == 0
+    assert stand.sent[-1] == "Внесено 12 записей"

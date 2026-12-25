@@ -145,6 +145,15 @@ theorem split_fits (limit : Nat) (h : 2 ≤ limit) (text : List Char) :
     simp only [ht, ↓reduceDIte, List.mem_cons, forall_eq_or_imp]
     exact ⟨⟨next_size limit text, next_ne_nil h ht⟩, ih⟩
 
+/-- Есть что показать: Telegram не принимает сообщения из одних пробелов. -/
+def visible (text : List Char) : Bool := text.any (!·.isWhitespace)
+
+/-- **Видимый текст не превращается в тишину:** хотя бы одна часть тоже видимая. -/
+theorem split_stays_visible (limit : Nat) (h : 2 ≤ limit) (text : List Char)
+    (seen : visible text = true) : ∃ part ∈ split limit h text, visible part = true := by
+  rw [← split_loses_nothing limit h text] at seen
+  simpa only [visible, List.any_flatten, List.any_eq_true] using seen
+
 def messageLimit : Nat := 4096
 
 def messages (text : String) : List String :=

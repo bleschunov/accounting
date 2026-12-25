@@ -1,7 +1,7 @@
 import Std.Sync.Mutex
+import LaundryBot.Answer
 import LaundryBot.Claude
-import LaundryBot.Queue
-import LaundryBot.Split
+import LaundryBot.Webhook
 
 /-!
 Телеграм-бот: собирает фото в пачки, по одной отдаёт их Claude и присылает отчёт.
@@ -12,7 +12,7 @@ import LaundryBot.Split
 namespace LaundryBot
 
 open Lean (Json)
-open Queue (Action Album Event)
+open Queue (Action Album Event Outcome)
 
 structure Telegram where
   api : String
@@ -35,7 +35,7 @@ def download (bot : Telegram) (file : String) (target : System.FilePath) : IO Un
 
 def say (bot : Telegram) (chat : Int) (text : String) : IO Unit := do
   for part in Split.messages text do
-    if part.trimAscii.isEmpty then continue  -- пустые сообщения Telegram не принимает
+    unless Split.visible part.toList do continue  -- пустые сообщения Telegram не принимает
     try
       discard <| bot.call "sendMessage" [("chat_id", toString chat), ("text", part),
         ("link_preview_options", "{\"is_disabled\": true}")]
@@ -50,6 +50,9 @@ structure Worker where
   pluginsUpdated : IO.Ref Bool
   /-- Прерывает идущую сессию. -/
   running : IO.Ref (IO Unit)
+  /-- Сколько событий сейчас выполняется, вместе с отправкой сообщений. -/
+  performing : IO.Ref Nat
+  interrupted : IO.Ref Bool
 
 namespace Worker
 
@@ -58,7 +61,8 @@ def albumPause : UInt32 := 3000
 
 def new (bot : Telegram) : IO Worker :=
   return { bot, state := ← Std.Mutex.new {}, lastActivity := ← IO.mkRef (← IO.monoMsNow)
-           pluginsUpdated := ← IO.mkRef false, running := ← IO.mkRef (pure ()) }
+           pluginsUpdated := ← IO.mkRef false, running := ← IO.mkRef (pure ())
+           performing := ← IO.mkRef 0, interrupted := ← IO.mkRef false }
 
 def background (action : IO Unit) : IO Unit :=
   discard <| IO.asTask (prio := .dedicated) do
@@ -66,14 +70,15 @@ def background (action : IO Unit) : IO Unit :=
 
 def touch (w : Worker) : IO Unit := do w.lastActivity.set (← IO.monoMsNow)
 
-def busy (w : Worker) : IO Bool := return !Queue.idle (← w.state.atomically get)
+/-- Есть работа или ещё не отправленные сообщения. -/
+def busy (w : Worker) : IO Bool :=
+  return !Queue.idle (← w.state.atomically get) || (← w.performing.get) > 0
 
 def idleFor (w : Worker) : IO Nat := do
   if ← w.busy then return 0
   return (← IO.monoMsNow) - (← w.lastActivity.get)
 
-def process (w : Worker) (album : Album Photo) : IO Unit := IO.FS.withTempDir fun dir => do
-  let say := w.bot.say album.chat
+def process (w : Worker) (album : Album Photo) : IO Outcome := IO.FS.withTempDir fun dir => do
   let photos := album.items.toArray.qsort (·.message < ·.message)
   let pages := dir / "pages"
   IO.FS.createDir pages
@@ -86,25 +91,28 @@ def process (w : Worker) (album : Album Photo) : IO Unit := IO.FS.withTempDir fu
       IO.FS.removeFile source
     catch error =>
       log "ERROR" s!"Фото {number} не открылось: {error}"
-      say s!"Фото {number} не открылось, ничего не внесено. Пришлите все фото ещё раз."
-      return
+      return .unreadable number
   unless ← w.pluginsUpdated.get do
     Claude.updatePlugins
     w.pluginsUpdated.set true
   let note := "; ".intercalate (photos.toList.filterMap (·.caption))
   match ← Claude.run pages photos.size note w.running with
-  | .ok report => say report
+  | .ok report => return .report report
   | .error reason =>
     log "ERROR" s!"Сессия не удалась: {reason}"
-    say s!"Не получилось: {reason}\n\nЧасть записей могла попасть в таблицу. \
-      Фото можно прислать ещё раз: повторы не внесутся."
+    return .failed reason
 
 mutual
 partial def dispatch (w : Worker) (event : Event Photo) : IO Unit := do
-  let actions ← w.state.atomically <| modifyGet fun s =>
-    let (s, actions) := Queue.step s event
-    (actions, s)
-  actions.forM w.perform
+  w.performing.modify (· + 1)  -- до смены состояния, иначе бот мог бы уснуть, не отправив ответ
+  try
+    let actions ← w.state.atomically <| modifyGet fun s =>
+      let (s, actions) := Queue.step s event
+      (actions, s)
+    actions.forM w.perform
+  finally
+    w.touch
+    w.performing.modify (· - 1)
 
 partial def perform (w : Worker) : Action Photo → IO Unit
   | .startTimer chat timer => background do
@@ -113,14 +121,13 @@ partial def perform (w : Worker) : Action Photo → IO Unit
   | .accepted chat count waiting =>
     w.bot.say chat <| s!"Принято фото: {count}. " ++
       if waiting then "Сначала закончу предыдущие." else "Напишу, когда внесу в таблицу."
+  | .answer chat outcome => do
+    unless ← w.interrupted.get do w.bot.say chat (Answer.text outcome)
   | .run album => background do
-    try
-      w.process album
-    catch error =>
+    let outcome ← try w.process album catch error =>
       log "ERROR" s!"Пачка не обработана: {error}"
-      w.bot.say album.chat "Не получилось: внутренняя ошибка бота. Пришлите фото ещё раз."
-    w.touch
-    w.dispatch .finished
+      pure .crashed
+    w.dispatch (.finished outcome)
 end
 
 def receive (w : Worker) : Update → IO Unit
@@ -134,10 +141,13 @@ def receive (w : Worker) : Update → IO Unit
       Лучше файлом: так почерк читается точнее. Можно несколько страниц сразу."
   | .ignored => pure ()
 
+/-- **Чужой запрос ничего не делает.** Вместе с `Webhook.no_secret_no_order`: без секрета бот не шевельнётся. -/
+theorem ignored_does_nothing (w : Worker) : w.receive .ignored = pure () := rfl
+
 /-- Машину останавливают, а работа не закончена. -/
 def giveUp (w : Worker) : IO Unit := do
-  let albums := Queue.unfinished (← w.state.atomically get)
-  for chat in (albums.map (·.chat)).eraseDups do
+  w.interrupted.set true  -- об этой работе уже скажем здесь
+  for chat in Queue.interrupted (← w.state.atomically get) do
     w.bot.say chat "Сервер перезапускается, работа прервана. Пришлите фото ещё раз: \
       то, что уже внесено, не повторится."
   (← w.running.get)

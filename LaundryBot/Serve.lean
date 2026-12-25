@@ -9,7 +9,6 @@ namespace LaundryBot.Serve
 open Lean (Json)
 open Std Async Http Server
 
-def path : String := "/webhook"
 def finishSeconds : Nat := 280  -- kill_timeout в fly.toml — 300 секунд
 
 /-- Плагин mcp-google-sheets читает вход из файла: секреты из окружения Claude Code плагинам не передаёт. -/
@@ -17,7 +16,7 @@ def writeGoogleLogin : IO Unit := do
   let some login := Base64.decode (← env "GOOGLE_LOGIN") >>= String.fromUTF8?
     | throw <| IO.userError "GOOGLE_LOGIN: не base64"
   let login ← IO.ofExcept (Json.parse login)
-  let file ← Claude.loginFile
+  let file ← Google.loginFile
   if let some folder := file.parent then IO.FS.createDirAll folder
   IO.FS.writeFile file ""
   IO.setAccessRights file { user := { read := true, write := true } }
@@ -25,15 +24,15 @@ def writeGoogleLogin : IO Unit := do
 
 def handle (w : Worker) (secret : String) (request : Request Body.Stream) :
     ContextAsync (Response Body.Any) := do
-  unless toString request.line.uri = path do return ← Response.notFound |>.text ""
-  let given := request.line.headers.get? (.mk "x-telegram-bot-api-secret-token")
-  -- Telegram присылает этот секрет в заголовке, поддельные запросы без него отсекаются
-  unless given.map (·.value) = some secret do return ← Response.unauthorized |>.text ""
-  let body : String ← request.body.readAll (maximumSize := some 1048576)
-  match Json.parse body with
-  | .ok update => w.receive (Update.parse update)
-  | .error _ => log "WARNING" "Telegram прислал не JSON"
-  Response.ok |>.text ""
+  let target := toString request.line.uri
+  let header := (request.line.headers.get? (.mk "x-telegram-bot-api-secret-token")).map (·.value)
+  match Webhook.gate secret target header with
+  | .notFound => Response.notFound |>.text ""
+  | .unauthorized => Response.unauthorized |>.text ""
+  | .pass =>
+    let body : String ← request.body.readAll (maximumSize := some 1048576)
+    w.receive (Webhook.order secret target header body)
+    Response.ok |>.text ""
 
 def publicHost : IO (Option String) := do
   if let some host ← IO.getEnv "PUBLIC_HOST" then return some host
@@ -67,7 +66,7 @@ def main : IO Unit := do
   -- Date не нужен, а без базы часовых поясов сервер с ним не отвечает (lean4#15442)
   let server ← (Server.serve address (Handler.ofFn (handle w secret)) { generateDate := false }).block
   if let some host ← publicHost then
-    discard <| w.bot.call "setWebhook" [("url", s!"https://{host}{path}"), ("secret_token", secret),
+    discard <| w.bot.call "setWebhook" [("url", s!"https://{host}{Webhook.path}"), ("secret_token", secret),
       ("allowed_updates", "[\"message\"]")]
   log "INFO" "Бот запущен"
 

@@ -8,14 +8,13 @@ open Lean (Json)
 
 def sheets : String := "plugin:mcp-google-sheets:google-sheets"
 
-def sheetsTools : List String :=
-  ["get_spreadsheet", "get_values", "append_values", "update_values", "update_formulas",
-    "update_spreadsheet", "insert_dimension", "batch_clear_values"]
+/-- В Google сессия только читает. Пишет она нашим инструментом `write`. -/
+def readers : List String :=
+  ["get_spreadsheet", "get_values"].map ("mcp__plugin_mcp-google-sheets_google-sheets__" ++ ·)
 
 /-- Разрешения задаём флагом: из settings.json папки Claude Code берёт их только после ручного подтверждения. -/
 def allowed : List String :=
-  ["mcp__notebook__look", "mcp__notebook__calculate"]
-    ++ sheetsTools.map ("mcp__plugin_mcp-google-sheets_google-sheets__" ++ ·)
+  ["mcp__notebook__look", "mcp__notebook__calculate", "mcp__notebook__write"] ++ readers
 
 /-- Встроенные инструменты Claude Code (терминал, файлы, интернет) выключены все. -/
 def builtin : String := ""
@@ -47,6 +46,13 @@ def prompt (count : Nat) (spreadsheet note : String) : String :=
 - Таблица «Журнал прачечной»: spreadsheetId {spreadsheet}. Искать её через Google Drive не нужно.
 - Страницы смотри инструментом look, он же показывает любую часть крупно. Файлов и терминала нет.
 - Суммы пересчитывай инструментом calculate.
+- Google Таблицы доступны только для чтения. Записывай всё инструментом write, что бы ни говорил скилл \
+про updateCells и другие способы. Он сам проверяет правки и объясняет отказ: исправь причину, а не обходи его.
+- Строку, где сумма не сходится с тетрадью, write примет только с «?» или примечанием «Проверить …».
+- Менять старые записи можно только по ответу человека: передай в question номер вопроса. «Да» в столбец E \
+ставь последней записью или вместе с последними правками по этому ответу.
+- Удалить строку, продлить формулы, поменять «Итоги» или «Инструкцию» нельзя. Если это нужно, напиши в отчёте, \
+что сделать человеку.
 - Отчёт из шага 7 уйдёт сообщением в Telegram: простой текст без Markdown и таблиц."
 
 private def field (event : Json) (key : String) : Option String :=

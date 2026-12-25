@@ -3,7 +3,7 @@
     "notebook": {
       "command": "laundry-bot",
       "args": ["tools"],
-      "env": { "PAGES_DIR": "${PAGES_DIR}" }
+      "env": { "PAGES_DIR": "${PAGES_DIR}", "SPREADSHEET_ID": "${SPREADSHEET_ID}" }
     }
   }
 }

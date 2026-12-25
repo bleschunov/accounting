@@ -225,6 +225,187 @@ theorem parse_follows_grammar (ts : List Token) (e : Expr) (h : parse ts = some 
     simpa using hu
   · contradiction
 
+/-! Больший запас `fuel` ответа не меняет. -/
+theorem fuel_grows (fuel : Nat) :
+    (∀ ts r, sum fuel ts = some r → sum (fuel + 1) ts = some r) ∧
+    (∀ ts a r, sumLoop fuel a ts = some r → sumLoop (fuel + 1) a ts = some r) ∧
+    (∀ ts r, product fuel ts = some r → product (fuel + 1) ts = some r) ∧
+    (∀ ts a r, productLoop fuel a ts = some r → productLoop (fuel + 1) a ts = some r) ∧
+    (∀ ts r, atom fuel ts = some r → atom (fuel + 1) ts = some r) := by
+  induction fuel with
+  | zero => simp [sum, sumLoop, product, productLoop, atom]
+  | succ fuel ih =>
+    obtain ⟨hsum, hsumLoop, hproduct, hproductLoop, hatom⟩ := ih
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · intro ts r h
+      rw [sum] at h ⊢
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Prod.exists] at h ⊢
+      obtain ⟨a, mid, h1, h2⟩ := h
+      exact ⟨a, mid, hproduct _ _ h1, hsumLoop _ _ _ h2⟩
+    · intro ts a r h
+      unfold sumLoop at h ⊢
+      split at h
+      · contradiction
+      · rename_i heq; cases heq
+        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Prod.exists] at h ⊢
+        obtain ⟨b, mid, h1, h2⟩ := h
+        exact ⟨b, mid, hproduct _ _ h1, hsumLoop _ _ _ h2⟩
+      · rename_i heq; cases heq
+        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Prod.exists] at h ⊢
+        obtain ⟨b, mid, h1, h2⟩ := h
+        exact ⟨b, mid, hproduct _ _ h1, hsumLoop _ _ _ h2⟩
+      · exact h
+    · intro ts r h
+      rw [product] at h ⊢
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Prod.exists] at h ⊢
+      obtain ⟨a, mid, h1, h2⟩ := h
+      exact ⟨a, mid, hatom _ _ h1, hproductLoop _ _ _ h2⟩
+    · intro ts a r h
+      unfold productLoop at h ⊢
+      split at h
+      · contradiction
+      · rename_i heq; cases heq
+        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Prod.exists] at h ⊢
+        obtain ⟨b, mid, h1, h2⟩ := h
+        exact ⟨b, mid, hatom _ _ h1, hproductLoop _ _ _ h2⟩
+      · rename_i heq; cases heq
+        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Prod.exists] at h ⊢
+        obtain ⟨b, mid, h1, h2⟩ := h
+        exact ⟨b, mid, hatom _ _ h1, hproductLoop _ _ _ h2⟩
+      · exact h
+    · intro ts r h
+      unfold atom at h ⊢
+      split at h
+      · simpa using h
+      · rename_i heq; cases heq
+        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Prod.exists] at h ⊢
+        obtain ⟨a, mid, h1, h2⟩ := h
+        exact ⟨a, mid, hatom _ _ h1, h2⟩
+      · rename_i heq; cases heq
+        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Prod.exists] at h ⊢
+        obtain ⟨a, mid, h1, h2⟩ := h
+        exact ⟨a, mid, hsum _ _ h1, h2⟩
+      · contradiction
+
+theorem more_fuel {n m : Nat} (h : n ≤ m) :
+    (∀ ts r, product n ts = some r → product m ts = some r) ∧
+    (∀ ts a r, sumLoop n a ts = some r → sumLoop m a ts = some r) ∧
+    (∀ ts a r, productLoop n a ts = some r → productLoop m a ts = some r) := by
+  induction h with
+  | refl => exact ⟨fun _ _ h => h, fun _ _ _ h => h, fun _ _ _ h => h⟩
+  | step _ ih =>
+    rename_i m _
+    have := fuel_grows m
+    exact ⟨fun _ _ h => this.2.2.1 _ _ (ih.1 _ _ h), fun _ _ _ h => this.2.1 _ _ _ (ih.2.1 _ _ _ h),
+      fun _ _ _ h => this.2.2.2.1 _ _ _ (ih.2.2 _ _ _ h)⟩
+
+/-- Дальше не стоит `*` или `/`, поэтому произведение на этом месте закончилось. -/
+def Stops : List Token → Prop
+  | .mul :: _ => False
+  | .div :: _ => False
+  | _ => True
+
+theorem productLoop_stops {rest : List Token} (h : Stops rest) (n : Nat) (e : Expr) :
+    productLoop (n + 1) e rest = some (e, rest) := by
+  unfold productLoop
+  split <;> simp_all [Stops]
+
+mutual
+theorem sum_complete {ts : List Token} {e : Expr} (h : Sum ts e) {rest : List Token}
+    (stops : Stops rest) {n : Nat} {r : Expr × List Token} (after : sumLoop n e rest = some r)
+    {m : Nat} (hm : n + 4 * ts.length ≤ m) : sum m (ts ++ rest) = some r := by
+  match h with
+  | .one h =>
+    have := product_length h
+    obtain ⟨m, rfl⟩ : ∃ k, m = k + 1 := ⟨m - 1, by omega⟩
+    have now := product_complete h (productLoop_stops stops 0 e) (m := m) (by omega)
+    simp only [sum, now, Option.bind_eq_bind, Option.bind_some]
+    exact (more_fuel (by omega)).2.1 _ _ _ after
+  | .add (l := l) (r := q) (a := a) (b := b) hl hr =>
+    simp only [List.length_append, List.length_cons] at hm
+    have := product_length hr
+    rw [List.append_assoc, List.cons_append]
+    refine sum_complete hl (n := n + 4 * q.length + 1) (by trivial) ?_ (by omega)
+    have now := product_complete hr (productLoop_stops stops 0 b) (m := n + 4 * q.length) (by omega)
+    simp only [sumLoop, now, Option.bind_eq_bind, Option.bind_some]
+    exact (more_fuel (by omega)).2.1 _ _ _ after
+  | .sub (l := l) (r := q) (a := a) (b := b) hl hr =>
+    simp only [List.length_append, List.length_cons] at hm
+    have := product_length hr
+    rw [List.append_assoc, List.cons_append]
+    refine sum_complete hl (n := n + 4 * q.length + 1) (by trivial) ?_ (by omega)
+    have now := product_complete hr (productLoop_stops stops 0 b) (m := n + 4 * q.length) (by omega)
+    simp only [sumLoop, now, Option.bind_eq_bind, Option.bind_some]
+    exact (more_fuel (by omega)).2.1 _ _ _ after
+theorem product_complete {ts : List Token} {e : Expr} (h : Product ts e) {rest : List Token}
+    {n : Nat} {r : Expr × List Token} (after : productLoop n e rest = some r)
+    {m : Nat} (hm : n + 4 * ts.length ≤ m + 2) : product m (ts ++ rest) = some r := by
+  match h with
+  | .one h =>
+    have := atom_length h
+    obtain ⟨m, rfl⟩ : ∃ k, m = k + 1 := ⟨m - 1, by omega⟩
+    have now := atom_complete h rest (m := m) (by omega)
+    simp only [product, now, Option.bind_eq_bind, Option.bind_some]
+    exact (more_fuel (by omega)).2.2 _ _ _ after
+  | .mul (l := l) (r := q) (a := a) (b := b) hl hr =>
+    simp only [List.length_append, List.length_cons] at hm
+    have := atom_length hr
+    rw [List.append_assoc, List.cons_append]
+    refine product_complete hl (n := n + 4 * q.length + 1) ?_ (by omega)
+    have now := atom_complete hr rest (m := n + 4 * q.length) (by omega)
+    simp only [productLoop, now, Option.bind_eq_bind, Option.bind_some]
+    exact (more_fuel (by omega)).2.2 _ _ _ after
+  | .div (l := l) (r := q) (a := a) (b := b) hl hr =>
+    simp only [List.length_append, List.length_cons] at hm
+    have := atom_length hr
+    rw [List.append_assoc, List.cons_append]
+    refine product_complete hl (n := n + 4 * q.length + 1) ?_ (by omega)
+    have now := atom_complete hr rest (m := n + 4 * q.length) (by omega)
+    simp only [productLoop, now, Option.bind_eq_bind, Option.bind_some]
+    exact (more_fuel (by omega)).2.2 _ _ _ after
+theorem atom_complete {ts : List Token} {e : Expr} (h : Atom ts e) (rest : List Token)
+    {m : Nat} (hm : 4 * ts.length ≤ m + 3) : atom m (ts ++ rest) = some (e, rest) := by
+  match h with
+  | .num =>
+    simp only [List.length_singleton] at hm
+    obtain ⟨m, rfl⟩ : ∃ k, m = k + 1 := ⟨m - 1, by omega⟩
+    simp [atom]
+  | .neg h =>
+    simp only [List.length_cons] at hm
+    obtain ⟨m, rfl⟩ : ∃ k, m = k + 1 := ⟨m - 1, by omega⟩
+    simp [atom, atom_complete h rest (m := m) (by omega)]
+  | .parens (ts := inner) (e := e) h =>
+    simp only [List.length_append, List.length_cons, List.length_nil] at hm
+    obtain ⟨m, rfl⟩ : ∃ k, m = k + 1 := ⟨m - 1, by omega⟩
+    have now := sum_complete h (rest := .closing :: rest) (by trivial) (n := 1)
+      (r := (e, .closing :: rest)) (by simp [sumLoop]) (m := m) (by omega)
+    simp [atom, now]
+theorem product_length {ts : List Token} {e : Expr} (h : Product ts e) : 1 ≤ ts.length := by
+  match h with
+  | .one h => exact atom_length h
+  | .mul _ _ => simp; omega
+  | .div _ _ => simp; omega
+theorem atom_length {ts : List Token} {e : Expr} (h : Atom ts e) : 1 ≤ ts.length := by
+  match h with
+  | .num => simp
+  | .neg _ => simp
+  | .parens _ => simp
+end
+
+/-- **Калькулятор понимает любой правильный пример,** какой бы длины и вложенности он ни был. -/
+theorem every_example_is_understood (ts : List Token) (e : Expr) (h : Sum ts e) :
+    parse ts = some e := by
+  have := sum_complete h (rest := []) (by trivial) (n := 1) (r := (e, [])) (by simp [sumLoop])
+    (m := 4 * ts.length + 4) (by omega)
+  simp only [List.append_nil] at this
+  simp [parse, this]
+
+/-- **У примера одно прочтение:** грамматика не допускает двух разных разборов. -/
+theorem one_reading (ts : List Token) (a b : Expr) (ha : Sum ts a) (hb : Sum ts b) : a = b := by
+  have := every_example_is_understood ts a ha
+  rw [every_example_is_understood ts b hb] at this
+  exact (Option.some.inj this).symm
+
 /-! ## Ответ -/
 
 /-- Ближайшее целое число десятитысячных. -/
@@ -323,6 +504,38 @@ theorem render_reads_back (n : Nat) : number (render n) = some ((n : Rat) / 1000
     rcases this with rfl | rfl | rfl | rfl | rfl <;>
       simp only [Int.natCast_add, Int.natCast_mul, Rat.intCast_add, Rat.intCast_mul,
         Rat.intCast_natCast] <;> grind
+
+/-- Число со знаком. -/
+def signed (text : List Char) : Option Rat :=
+  match text with
+  | '-' :: rest => (number rest).map (- ·)
+  | _ => number text
+
+/-- **И для отрицательных ответов тоже.** -/
+theorem every_answer_reads_back (n : Int) : signed (render n) = some ((n : Rat) / 10000) := by
+  by_cases h : n < 0
+  · obtain ⟨m, rfl⟩ : ∃ m : Nat, n = -(m : Int) := ⟨n.natAbs, by omega⟩
+    have hm : render (-(m : Int)) = '-' :: render (m : Int) := by
+      have : ¬ ((m : Int) < 0) := by omega
+      simp only [render, h, this, ↓reduceIte, Int.natAbs_neg, Int.natAbs_natCast, List.cons_append,
+        List.nil_append]
+    rw [hm, signed, render_reads_back, Option.map_some, Rat.intCast_neg, Rat.intCast_natCast]
+    congr 1
+    grind
+  · obtain ⟨m, rfl⟩ : ∃ m : Nat, n = (m : Int) := ⟨n.natAbs, by omega⟩
+    have back := render_reads_back m
+    rw [Rat.intCast_natCast]
+    unfold signed
+    split
+    · rename_i rest hr
+      rw [hr] at back
+      have : ('-').isDigit = false := by decide
+      simp [number, List.dropWhile, this] at back
+    · exact back
+
+/-- Точное значение примера. -/
+def value (text : String) : Option Rat := do
+  (← parse (← tokens text.toList)).eval
 
 def answer (text : String) : String :=
   match tokens text.toList >>= parse with

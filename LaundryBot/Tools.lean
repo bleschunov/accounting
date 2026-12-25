@@ -1,9 +1,9 @@
 import LaundryBot.Calc
 import LaundryBot.Crop
-import LaundryBot.Shell
+import LaundryBot.Google
 
 /-!
-MCP-сервер с двумя узкими инструментами: посмотреть кусок страницы крупно и посчитать.
+MCP-сервер с тремя узкими инструментами: посмотреть кусок страницы крупно, посчитать и записать в таблицу.
 
 Благодаря ему сессии Claude не нужны ни терминал, ни доступ к файлам.
 -/
@@ -12,8 +12,6 @@ namespace LaundryBot.Tools
 
 open Lean (Json toJson)
 open System (FilePath)
-
-def percent (number : Lean.JsonNumber) : Rat := mkRat number.mantissa (10 ^ number.exponent)
 
 def text (value : String) : Json := .mkObj [("type", "text"), ("text", value)]
 
@@ -25,7 +23,7 @@ def pages : IO (Array FilePath) := do
 def look (args : Json) : IO (List Json) := do
   let bound (name : String) (default : Rat) : IO Rat :=
     match args.getObjVal? name with
-    | .ok (.num value) => pure (percent value)
+    | .ok (.num value) => pure (Edits.rat value)
     | .ok .null | .error _ => pure default
     | .ok _ => throw <| IO.userError s!"{name} должно быть числом"
   let files ← pages
@@ -56,6 +54,8 @@ def calculate (args : Json) : IO (List Json) := do
     | throw <| IO.userError "expressions — список примеров строками"
   return examples.toList.map fun example_ => text s!"{example_} = {Calc.answer example_}"
 
+def write (args : Json) : IO (List Json) := return [text (← Google.write args)]
+
 def bounds : List (String × Json) :=
   [("left", 0), ("top", 0), ("right", 100), ("bottom", 100)].map fun (name, default) =>
     (name, .mkObj [("type", "number"), ("default", toJson (default : Nat))])
@@ -68,7 +68,21 @@ page — номер страницы с 1. Границы в процентах 
       ("page", .mkObj [("type", "integer")]) :: bounds, "page", look),
     ("calculate", "Считает примеры, например [\"95*40 + 298*50\", \"(1200-300)/45\"]. Можно +, -, *, / и скобки.",
       [("expressions", .mkObj [("type", "array"), ("items", .mkObj [("type", "string")])])],
-      "expressions", calculate)]
+      "expressions", calculate),
+    ("write", "Записывает правки в «Журнал прачечной»: все сразу или ни одной. Перед записью сам читает таблицу.
+
+cells — правки вида {\"cell\": \"Журнал!C57\", \"value\": 54}. Листы: Журнал (столбцы A–E, G, I), Цены (A–H), \
+Вопросы (A–E, G, H). Даты строкой 05.12.2026, доплаты можно примером =10*200+12*100, «?» — если не читается. \
+Пустая строка снимает пометку. Формулы и статус вопроса бот ведёт сам.
+question — номер вопроса, на который ответил человек. Без него менять уже внесённое нельзя.
+
+Не примет: стирание записей; строку «Журнала», где сумма не сходится со столбцом G, а пометки «?» или \
+«Проверить …» нет; ответ за человека. Новых клиентов пиши в «Цены» тем же вызовом, что и заказ, или раньше.",
+      [("cells", .mkObj [("type", "array"), ("items", .mkObj [("type", "object"),
+          ("properties", .mkObj [("cell", .mkObj [("type", "string")]),
+            ("value", .mkObj [("type", .arr #["string", "number"])])]),
+          ("required", .arr #["cell", "value"])])]),
+        ("question", .mkObj [("type", "integer")])], "cells", write)]
 
 def call (params : Json) : IO Json := do
   let name := (params.getObjValAs? String "name").toOption.getD ""

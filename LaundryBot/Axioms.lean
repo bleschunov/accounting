@@ -6,6 +6,9 @@ import LaundryBot.Guard
 import LaundryBot.Queue
 import LaundryBot.Session
 import LaundryBot.Split
+import LaundryBot.Table
+import LaundryBot.Webhook
+import LaundryBot.Worker
 
 /-!
 Сборка падает, если какое-то доказательство опирается на что-то кроме трёх стандартных аксиом Lean,
