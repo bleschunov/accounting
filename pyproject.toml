@@ -1,0 +1,17 @@
+[project]
+name = "accounting"
+version = "0.1.0"
+description = "Телеграм-бот: фото тетради прачечной → записи в гугл-таблице"
+requires-python = ">=3.13"
+dependencies = ["aiogram>=3.22,<4", "mcp>=1.12,<2", "pillow>=11", "pillow-heif>=1"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=1", "ruff>=0.12"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110

@@ -1,0 +1,27 @@
+{
+  "extraKnownMarketplaces": {
+    "bleschunov-plugins": {
+      "source": {
+        "source": "github",
+        "repo": "bleschunov/claude-plugins"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "laundry-notebook@bleschunov-plugins": true,
+    "mcp-google-sheets@bleschunov-plugins": true
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__plugin_mcp-google-sheets_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -m laundry_bot.guard"
+          }
+        ]
+      }
+    ]
+  }
+}

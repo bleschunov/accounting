@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "notebook": {
+      "command": "python",
+      "args": ["-m", "laundry_bot.tools"],
+      "env": { "PAGES_DIR": "${PAGES_DIR}" }
+    }
+  }
+}

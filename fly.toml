@@ -1,0 +1,28 @@
+app = "bleschunov-accounting"
+primary_region = "fra"
+kill_signal = "SIGTERM"
+kill_timeout = 300 # даём закончить начатый лист, см. FINISH в laundry_bot/__main__.py
+
+[deploy]
+  strategy = "immediate"
+
+[env]
+  CLAUDE_MODEL = "opus"
+  IDLE_SECONDS = "180"
+
+# Одна машина. Прокси Fly будит её запросом от Telegram, а выходит она сама, когда нет работы.
+# Автостоп выключен нарочно: он смотрит на трафик и остановил бы машину посреди записи в таблицу.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_start_machines = true
+  auto_stop_machines = "off"
+  min_machines_running = 0
+
+[[restart]]
+  policy = "on-failure"
+  retries = 3
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"
